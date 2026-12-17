@@ -1,8 +1,4 @@
-"""Only external content source in the prototype.
-
-The agents see search/inspection tools, not the implementation of this client.
-A future source adapter can implement the same search interface.
-"""
+"""arXiv search adapter."""
 
 from __future__ import annotations
 
@@ -29,6 +25,9 @@ def canonical_id(value: str) -> str:
 
 
 class ArxivSource:
+    name = "arxiv"
+    query_hint = 'Use phrases or arXiv syntax such as cat:cs.LG or ti:"diffusion".'
+
     def __init__(self) -> None:
         # arxiv.py respects a polite delay between API requests.
         self.client = arxiv.Client(page_size=20, delay_seconds=3.0, num_retries=2)
@@ -55,7 +54,7 @@ class ArxivSource:
         for result in self.client.results(search):
             pid = canonical_id(result.entry_id)
             papers.append(Paper(
-                arxiv_id=pid,
+                source=self.name, paper_id=pid,
                 title=" ".join(result.title.split()),
                 authors=[str(author) for author in result.authors],
                 abstract=" ".join(result.summary.split()),

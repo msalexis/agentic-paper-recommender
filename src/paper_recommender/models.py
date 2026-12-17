@@ -5,11 +5,25 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
-class Paper(BaseModel):
-    arxiv_id: str
+class PaperIdentity(BaseModel):
+    source: str = Field(default="arxiv", pattern=r"^[a-z][a-z0-9_-]*$")
+    paper_id: str = Field(min_length=1, validation_alias=AliasChoices("paper_id", "arxiv_id"))
+
+    @property
+    def key(self) -> str:
+        """Keep historical arXiv references valid."""
+        return self.paper_id if self.source == "arxiv" else f"{self.source}:{self.paper_id}"
+
+    @property
+    def arxiv_id(self) -> str | None:
+        """Compatibility for callers reading older arXiv records."""
+        return self.paper_id if self.source == "arxiv" else None
+
+
+class Paper(PaperIdentity):
     title: str
     authors: list[str]
     abstract: str
@@ -19,7 +33,7 @@ class Paper(BaseModel):
 
 
 class Choice(BaseModel):
-    arxiv_id: str = Field(description="Exact arXiv ID from the search tool output")
+    paper_id: str = Field(description="Exact paper_id including any source prefix from the search tool output")
     why_recommended: str = Field(description="Why this paper matches the user's interests")
     technical_interest: str = Field(description="Specific methodological or technical idea worth studying")
 
@@ -33,8 +47,7 @@ class ReportDraft(BaseModel):
     markdown: str = Field(description="A complete Markdown research digest, with paper citations")
 
 
-class RatedPaper(BaseModel):
-    arxiv_id: str
+class RatedPaper(PaperIdentity):
     title: str
     rating: Literal["up", "down"]
     reason: str = ""

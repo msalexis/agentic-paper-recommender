@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "arxiv-two-agent-recommender"
 version = "0.1.0"
-description = "A small LangGraph two-agent arXiv recommender with feedback memory"
+description = "A small LangGraph two-agent paper recommender with feedback memory"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

@@ -10,20 +10,29 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 
+from .arxiv_source import ArxivSource
+from .biorxiv_source import BioRxivSource
 from .models import Recommendation, StoredRun
 from .store import LocalStore
 
 
+SOURCE_TYPES = {provider.name: provider for provider in (ArxivSource, BioRxivSource)}
+
+
 def make_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Two-agent arXiv research recommender")
+    parser = argparse.ArgumentParser(description="Two-agent paper research recommender")
     parser.add_argument("--data-dir", type=Path, default=Path("data"), help="Local memory and report directory")
     cmds = parser.add_subparsers(dest="command", required=True)
     recommend = cmds.add_parser("recommend", help="Search papers, reason over them, and write a digest")
+    recommend.add_argument(
+        "--source", action="append", choices=SOURCE_TYPES,
+        help="Repeat to search multiple sources (default: arxiv)",
+    )
     recommend.add_argument("--topic", default=None, help="Topic to investigate (defaults to first profile topic)")
     recommend.add_argument("--count", type=int, default=4, help="Maximum papers to recommend (1-8)")
     recommend.add_argument("--trace", action="store_true", help="Show the Research Agent's tool calls")
     feedback = cmds.add_parser("feedback", help="Rate a paper in prior recommendations")
-    feedback.add_argument("arxiv_id", help="Example: 2501.01234")
+    feedback.add_argument("paper_id", help="Example: 2501.01234")
     feedback.add_argument("--rating", choices=["up", "down"], required=True)
     feedback.add_argument("--reason", default="", help="Why you liked or disliked the paper")
     cmds.add_parser("history", help="List previous recommendation runs")
@@ -49,16 +58,16 @@ def main(argv: list[str] | None = None) -> int:
         for run in reversed(runs):
             print(f"{run.created_at} | {run.topic} | {len(run.papers)} papers | {run.report_path}")
             for rec in run.papers:
-                print(f"  {rec.paper.arxiv_id}: {rec.paper.title}")
+                print(f"  {rec.paper.key}: {rec.paper.title}")
         return 0
 
     if args.command == "feedback":
         try:
-            record = store.add_feedback(args.arxiv_id, args.rating, args.reason)
+            record = store.add_feedback(args.paper_id, args.rating, args.reason)
         except ValueError as exc:
             print(f"Feedback error: {exc}")
             return 2
-        print(f"Saved {record.rating} rating for {record.arxiv_id}: {record.title}")
+        print(f"Saved {record.rating} rating for {record.key}: {record.title}")
         return 0
 
     # Import and initialize external dependencies only for actual recommendation runs.
@@ -69,7 +78,6 @@ def main(argv: list[str] | None = None) -> int:
     from langchain_openai import ChatOpenAI
 
     from .agents import ResearchAgent, WriterAgent
-    from .arxiv_source import ArxivSource
     from .workflow import build_workflow
 
     if not 1 <= args.count <= 8:
@@ -84,8 +92,9 @@ def main(argv: list[str] | None = None) -> int:
 
     model_name = os.environ.get("MODEL_NAME", "gpt-4.1-mini")
     model = ChatOpenAI(model=model_name, timeout=90, max_retries=2)
+    sources = [SOURCE_TYPES[name]() for name in dict.fromkeys(args.source or ["arxiv"])]
     graph = build_workflow(
-        ResearchAgent(model, ArxivSource(), trace=args.trace),
+        ResearchAgent(model, sources, trace=args.trace),
         WriterAgent(model),
     )
 
@@ -113,8 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nWrote report: {path}")
     print("\nRecommended papers:")
     for rec in recommendations:
-        print(f"  {rec.paper.arxiv_id} | {rec.paper.title}")
-    print("\nUse: paper-recs feedback ARXIV_ID --rating up --reason 'why' ")
+        print(f"  {rec.paper.key} | {rec.paper.title}")
+    print("\nUse: paper-recs feedback PAPER_ID --rating up --reason 'why' ")
     return 0
 
 

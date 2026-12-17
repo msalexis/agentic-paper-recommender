@@ -46,16 +46,22 @@ class LocalStore:
         items.append(run)
         self._write(self.runs_path, [item.model_dump() for item in items])
 
-    def add_feedback(self, arxiv_id: str, rating: str, reason: str = "") -> RatedPaper:
-        pid = canonical_id(arxiv_id)
+    def add_feedback(self, paper_id: str, rating: str, reason: str = "") -> RatedPaper:
+        pid = paper_id.strip()
         known = {
-            rec.paper.arxiv_id: rec.paper.title
+            rec.paper.key: rec.paper
             for run in self.runs()
             for rec in run.papers
         }
+        if pid not in known and (":" not in pid or pid.startswith(("arXiv:", "https://arxiv.org/", "http://arxiv.org/"))):
+            pid = canonical_id(pid)
         if pid not in known:
             raise ValueError(f"Paper {pid} is not in your recommendation history")
-        record = RatedPaper(arxiv_id=pid, title=known[pid], rating=rating, reason=reason)
+        paper = known[pid]
+        record = RatedPaper(
+            source=paper.source, paper_id=paper.paper_id, title=paper.title,
+            rating=rating, reason=reason,
+        )
         records = self.feedback()
         records.append(record)
         self._write(self.feedback_path, [item.model_dump() for item in records])

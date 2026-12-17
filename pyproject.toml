@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arxiv-two-agent-recommender"
+version = "0.1.0"
+description = "A small LangGraph two-agent arXiv recommender with feedback memory"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "arxiv>=2.2,<4",
+  "langchain>=1.0,<2",
+  "langchain-openai>=1.0,<2",
+  "langgraph>=1.0,<2",
+  "python-dotenv>=1.0,<2",
+  "pydantic>=2.6,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+paper-recs = "paper_recommender.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

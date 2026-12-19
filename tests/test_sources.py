@@ -1,7 +1,6 @@
 import json
 from datetime import date, timedelta
 from io import BytesIO
-from types import SimpleNamespace
 
 import pytest
 
@@ -53,34 +52,20 @@ class FakeSource:
         self.name = name
 
     def search(self, query, limit):
-        if query == "offline":
+        if self.name == "offline":
             raise TimeoutError()
         assert limit == 12
         return [Paper(source=self.name, paper_id="42v2", title=self.name,
                       authors=[], abstract=query, published="", url="https://example.org")]
 
 
-def test_source_routing_verification_and_feedback(monkeypatch, tmp_path):
-    def create_agent(*, tools, **kwargs):
-        search, inspect = tools
-
-        def invoke(*args, **kwargs):
-            assert "failed" in search.invoke(dict(source="one", query="offline"))
-            for name in ["one", "two"]:
-                data = search.invoke(dict(source=name, query="test", limit=100))
-                key = json.loads(data)["results"][0]["paper_id"]
-                assert key == f"{name}:42v2"
-                assert json.loads(inspect.invoke(dict(paper_id=key)))["title"] == name
-            choices = [dict(paper_id=key, why_recommended="fit", technical_interest="idea")
-                       for key in ["unknown", "two:42v2", "two:42v2", "one:42v2"]]
-            return {"structured_response": dict(research_overview="test", choices=choices)}
-
-        return SimpleNamespace(invoke=invoke)
-
-    monkeypatch.setattr(agents, "create_agent", create_agent)
-    agent = agents.ResearchAgent(None, [FakeSource("one"), FakeSource("two")])
-    _, papers = agent.run("topic", Profile(), [], 2)
-    assert [rec.paper.source for rec in papers] == ["two", "one"]
+def test_source_routing_verification_and_feedback(offline_agents, tmp_path):
+    agent = agents.ResearchAgent(None, [FakeSource("one"), FakeSource("two"), FakeSource("offline")])
+    result = agent.run("topic", Profile(), [], 2)
+    papers = result.recommendations
+    assert [rec.paper.source for rec in papers] == ["one", "two"]
+    assert len(offline_agents[0]["candidates"]) == 2
+    assert result.searches[-1].error is not None
     store = LocalStore(tmp_path)
     store.save_run(StoredRun(run_id="a", created_at="", topic="test", papers=papers, report_path=""))
     store.add_feedback("two:42v2", "up")

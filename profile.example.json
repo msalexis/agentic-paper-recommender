@@ -1,0 +1,12 @@
+{
+  "topics": [
+    "Your first research topic",
+    "Your second research topic"
+  ],
+  "what_i_value": [
+    "A quality you look for in a paper"
+  ],
+  "avoid": [
+    "A type of paper you want to skip"
+  ]
+}

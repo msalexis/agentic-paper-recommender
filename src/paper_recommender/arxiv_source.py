@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 
 import arxiv
 
@@ -26,11 +27,16 @@ def canonical_id(value: str) -> str:
 
 class ArxivSource:
     name = "arxiv"
+    max_candidates = 24
     query_hint = 'Use phrases or arXiv syntax such as cat:cs.LG or ti:"diffusion".'
 
-    def __init__(self) -> None:
+    def __init__(self, *, days: int | None = None, trace: bool = False) -> None:
+        if days is not None and days < 1:
+            raise ValueError("days must be positive")
+        self.days = days
+        self.trace = trace
         # arxiv.py respects a polite delay between API requests.
-        self.client = arxiv.Client(page_size=20, delay_seconds=3.0, num_retries=2)
+        self.client = arxiv.Client(page_size=self.max_candidates, delay_seconds=3.0, num_retries=2)
 
     def search(self, query: str, limit: int = 8) -> list[Paper]:
         """Retrieve recent arXiv results for query, respecting a strict size bound.
@@ -41,16 +47,32 @@ class ArxivSource:
         query = query.strip()
         if not query:
             raise ValueError("An arXiv query cannot be empty")
-        limit = max(1, min(limit, 12))
+        limit = max(1, min(limit, self.max_candidates))
         if not re.search(r"\b(all|ti|au|abs|cat|id|jr|co):", query, flags=re.I):
-            query = f'all:"{query.replace(chr(34), "").strip()}"'
+            phrases = [phrase.replace('"', "").strip() for phrase in re.split(r"\s+OR\s+", query)]
+            query = " OR ".join(f'all:"{phrase}"' for phrase in phrases if phrase)
+            if not query:
+                raise ValueError("An arXiv query cannot be empty")
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=self.days) if self.days is not None else None
+        if cutoff is not None:
+            query = f"({query}) AND submittedDate:[{cutoff:%Y%m%d%H%M} TO {now:%Y%m%d%H%M}]"
+        if self.trace:
+            print(f"[arXiv request] {query} | newest submissions first | limit={limit}", flush=True)
         search = arxiv.Search(
             query=query,
             max_results=limit,
             sort_by=arxiv.SortCriterion.SubmittedDate,
             sort_order=arxiv.SortOrder.Descending,
         )
-        return [self._paper(result) for result in self.client.results(search)]
+        # The API range has minute precision. Check the exact submission timestamp too.
+        try:
+            return [
+                self._paper(result) for result in self.client.results(search)
+                if cutoff is None or cutoff <= result.published <= now
+            ]
+        except arxiv.ArxivError as exc:
+            raise OSError("arXiv search failed") from exc
 
     def get_by_id(self, paper_id: str) -> Paper | None:
         pid = canonical_id(paper_id)

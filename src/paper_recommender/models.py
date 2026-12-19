@@ -52,15 +52,40 @@ class Paper(PaperIdentity):
     social: SocialMetadata | None = None
 
 
-class Choice(BaseModel):
-    paper_id: str = Field(description="Exact paper_id including any source prefix from the search tool output")
-    why_recommended: str = Field(description="Why this paper matches the user's interests")
-    technical_interest: str = Field(description="Specific methodological or technical idea worth studying")
+class SearchQuery(BaseModel):
+    query: str = Field(min_length=1, description="One concise search expression for this provider")
 
 
-class ResearchSelection(BaseModel):
-    research_overview: str = Field(description="Brief overview of the research themes observed")
-    choices: list[Choice] = Field(description="Ranked papers, strongest recommendation first")
+class SearchRecord(BaseModel):
+    source: str
+    query: str
+    limit: int
+    paper_ids: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class CandidateEvaluation(BaseModel):
+    candidate_id: int = Field(ge=1)
+    topic_relevance: int = Field(ge=1, le=10)
+    profile_alignment: int = Field(ge=1, le=10)
+    technical_interest: int = Field(ge=1, le=10)
+    novelty_potential: int = Field(ge=1, le=10)
+    rationale: str = Field(min_length=1, description="Concrete evidence for or against the match")
+    takeaway: str = Field(min_length=1, description="Technical contribution supported by the abstract")
+
+
+class EvaluationBatch(BaseModel):
+    evaluations: list[CandidateEvaluation]
+
+
+class RankedCandidate(CandidateEvaluation):
+    paper_id: str
+    title: str
+    discovered_as: list[str]
+    score: float
+    rank: int
+    selected: bool
+    decision: str
 
 
 class ReportDraft(BaseModel):
@@ -96,9 +121,20 @@ class Recommendation(BaseModel):
     technical_interest: str
 
 
+class ResearchResult(BaseModel):
+    recommendations: list[Recommendation]
+    evaluations: list[RankedCandidate]
+    searches: list[SearchRecord]
+
+
 class StoredRun(BaseModel):
     run_id: str
     created_at: str
     topic: str
     papers: list[Recommendation]
     report_path: str
+    profile: Profile | None = None
+    max_papers: int | None = None
+    days: int | None = None
+    searches: list[SearchRecord] = Field(default_factory=list)
+    evaluations: list[RankedCandidate] = Field(default_factory=list)

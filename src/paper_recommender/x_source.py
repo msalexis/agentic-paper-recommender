@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
@@ -115,18 +115,22 @@ class XSource:
     """Create one instance per recommendation run to bound paid API calls."""
 
     name = "x"
+    generate_query = True
     query_hint = (
         "Search recent posts linking to journal articles and preprints. Start with the topic and a close "
         "synonym or acronym separated by OR. No URLs, filters, or unrelated profile terms. "
         "Submit one search at a time. Empty searches automatically retry when possible. "
-        "At most two requests per run including retries and eight papers per search."
+        "At most two requests per run including retries and twelve papers per search."
     )
     endpoint = "https://api.x.com/2/tweets/search/recent"
     max_queries = 2
     max_posts = 25
-    max_papers = 8
+    max_papers = 12
 
-    def __init__(self, bearer_token: str | None = None, *, trace: bool = False):
+    def __init__(self, bearer_token: str | None = None, *, trace: bool = False, days: int | None = None):
+        if days is not None and not 1 <= days <= 7:
+            raise ValueError("X recent search supports 1 through 7 days")
+        self.days = days
         self.trace = trace
         self._token = (bearer_token or os.getenv("X_BEARER_TOKEN", "")).strip()
         if not self._token or self._token == "your_bearer_token_here":
@@ -147,6 +151,11 @@ class XSource:
             "tweet.fields": "created_at,entities,public_metrics",
             "max_results": self.max_posts,
         }
+        # At the seven-day boundary let X use its default. An explicit timestamp
+        # can fall outside the allowed range while the request is in transit.
+        if self.days is not None and self.days < 7:
+            start = datetime.now(timezone.utc) - timedelta(days=self.days)
+            params["start_time"] = start.strftime("%Y-%m-%dT%H:%M:%SZ")
         # Tool calls can run concurrently. Failed attempts also consume the budget.
         with self._lock:
             if self._queries >= self.max_queries:
@@ -198,14 +207,19 @@ class XSource:
 
     def _linked_posts(self, posts: list[dict], terms: str) -> dict[tuple[str, str], SocialMetadata]:
         retrieved_at = datetime.now(timezone.utc)
+        cutoff = retrieved_at - timedelta(days=self.days) if self.days is not None else None
         best: dict[tuple[str, str], SocialMetadata] = {}
         for post in posts:
             try:
                 social = _social(post, retrieved_at)
+                if cutoff is not None and not cutoff <= social.posted_at <= retrieved_at:
+                    if self.trace:
+                        print(f"[X post] {social.post_url} outside the requested window")
+                    continue
                 refs = list(_references(post))
                 if self.trace:
                     ids = ", ".join(f"{source}:{pid}" for source, pid in refs)
-                    print(f"[X post] {social.post_url} -> {ids or 'no supported paper link'}")
+                    print(f"[X post] {social.posted_at.isoformat()} {social.post_url} -> {ids or 'no supported paper link'}")
                 for ref in refs:
                     if ref not in best or social.interactions > best[ref].interactions:
                         best[ref] = social

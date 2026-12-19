@@ -1,4 +1,5 @@
 import json
+import shlex
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -48,7 +49,7 @@ def post(pid="123", likes=5, url="https://arxiv.org/abs/2601.01234"):
 
 
 @pytest.mark.parametrize("pinned", [False, True])
-def test_cli_to_report_and_feedback(monkeypatch, tmp_path, capsys, pinned):
+def test_cli_to_report_and_feedback(monkeypatch, tmp_path, capsys, pinned, offline_agents):
     monkeypatch.setenv("X_BEARER_TOKEN", "test-secret")
     monkeypatch.setenv("OPENAI_API_KEY", "offline")
     posts = [post(), post("456", 83, "https://arxiv.org/pdf/2601.01234v2.pdf")]
@@ -68,42 +69,22 @@ def test_cli_to_report_and_feedback(monkeypatch, tmp_path, capsys, pinned):
     monkeypatch.setattr("arxiv.Client.results", results)
     key = "x:arxiv:2601.01234"
 
-    def fake_agent(*, tools, **kwargs):
-        def invoke(inputs, **kwargs):
-            if not tools:
-                assert "83" in inputs["messages"][0]["content"]
-                return {"structured_response": {"markdown": "# Digest"}}
-            if pinned:
-                inspect, = tools
-                listing = json.loads(inputs["messages"][0]["content"])["pinned_results"]["x"]
-                assert listing["remaining_requests"] == 0
-            else:
-                search, inspect = tools
-                assert "Unknown source" in search.invoke({"source": "arXiv", "query": "learning"})
-                listing = json.loads(search.invoke({"source": "X", "query": "learning"}))
-            assert "test-secret" not in str(listing) and "untrusted post text" not in str(listing)
-            paper, = listing["results"]
-            assert paper["paper_id"] == key
-            assert paper["social"]["likes"] == 83
-            assert json.loads(inspect.invoke({"paper_id": key}))["abstract"] == "Verified abstract"
-            return {"structured_response": {
-                "research_overview": "Learning",
-                "choices": [{"paper_id": key, "technical_interest": "Idea", "why_recommended": "Fit"}],
-            }}
-        return SimpleNamespace(invoke=invoke)
-
-    monkeypatch.setattr(agents, "create_agent", fake_agent)
     command = ["--data-dir", str(tmp_path), "recommend", "--source", "x", "--trace"]
     terms = "drug discovery OR target discovery" if pinned else "learning"
     if pinned:
-        command.extend(["--x-query", terms])
+        command.extend(["--topic", terms])
     assert cli.main(command) == 0
     trace = capsys.readouterr().out
     assert "test-secret" not in trace and "untrusted post text" not in trace
     assert "Authorization" not in trace
     assert "Discovered on X: https://x.com/i/status/456" in trace
-    assert f"[Ranking] {key} | selected" in trace
-    assert ("[Pinned query]" if pinned else "[Research Agent] search_papers") in trace
+    assert f"[Ranking] #1 {key}" in trace
+    assert len(offline_agents) == (2 if pinned else 3)
+    candidate, = offline_agents[-2]["candidates"]
+    assert candidate["abstract"] == "Verified abstract"
+    assert "social" not in candidate and "source" not in candidate
+    assert offline_agents[-1]["verified_recommendations"][0]["paper"]["social"]["likes"] == 83
+    assert "test-secret" not in str(offline_agents) and "untrusted post text" not in str(offline_agents)
     assert lookups == [["2601.01234"]]
     request.assert_called_once()
     assert request.call_args.args[0] == "https://api.x.com/2/tweets/search/recent"
@@ -119,13 +100,19 @@ def test_cli_to_report_and_feedback(monkeypatch, tmp_path, capsys, pinned):
     assert "public_metrics" in args["params"]["tweet.fields"]
     store = LocalStore(tmp_path)
     run, = store.runs()
+    created_at = datetime.fromisoformat(run.created_at)
+    assert Path(run.report_path).name == f"digest_{created_at:%Y-%m-%d_%H-%M-%S}.md"
     social = run.papers[0].paper.social
     assert social.post_id == "456" and social.reposts == 0 and social.replies is None
     assert social.retrieved_at.tzinfo
     report = Path(run.report_path).read_text()
     assert "83 likes" in report and "0 reposts" in report and "replies" not in report
     assert social.post_url in report
-    assert store.add_feedback(key, "up").key == key
+    example = shlex.split(trace.strip().splitlines()[-1])
+    assert example[:5] == ["paper-recs", "--data-dir", str(tmp_path), "feedback", key]
+    assert cli.main(example[1:]) == 0
+    rating, = store.feedback()
+    assert rating.key == key and rating.rating == "up"
     for path in (store.runs_path, Path(run.report_path)):
         assert "test-secret" not in path.read_text()
         assert "untrusted post text" not in path.read_text()
@@ -184,7 +171,7 @@ def test_lookup_bound_and_verification(monkeypatch):
         return Paper(paper_id=pid, title="Test", authors=[], abstract="Text", url="", published="")
 
     monkeypatch.setattr(source.arxiv, "get_by_id", lookup)
-    assert len(source.search("test", limit=12)) == 8
+    assert len(source.search("test", limit=12)) == 12
     assert len(source.search("test", limit=2)) == 2
     monkeypatch.setattr(source.arxiv, "get_by_id", lambda pid: lookup("2601.99999"))
     assert source.search("test") == []
@@ -197,23 +184,15 @@ def test_arxiv_get_by_id_rejects_unrelated_result():
     assert source.get_by_id("2601.01234") is None
 
 
-def test_x_outage_does_not_create_empty_report(monkeypatch, tmp_path, capsys):
+def test_x_outage_does_not_create_empty_report(monkeypatch, tmp_path, capsys, offline_agents):
     monkeypatch.setenv("OPENAI_API_KEY", "offline")
     monkeypatch.setenv("X_BEARER_TOKEN", "test-secret")
     request = Mock(side_effect=x_source.requests.Timeout("Bearer test-secret"))
     monkeypatch.setattr(x_source.requests, "get", request)
 
-    def fake_agent(*, tools, **kwargs):
-        def invoke(*args, **kwargs):
-            error = tools[0].invoke({"source": "x", "query": "learning"})
-            assert "Could not reach the X API" in error
-            assert "test-secret" not in error
-            return {"structured_response": {"research_overview": "", "choices": []}}
-        return SimpleNamespace(invoke=invoke)
-
-    monkeypatch.setattr(agents, "create_agent", fake_agent)
     assert cli.main(["--data-dir", str(tmp_path), "recommend", "--source", "x"]) == 1
     output = capsys.readouterr().out
+    assert "Could not reach the X API" in output
     assert "No verified papers" in output and "test-secret" not in output
     assert not (tmp_path / "reports").exists()
     assert LocalStore(tmp_path).runs() == []
@@ -285,6 +264,6 @@ def test_pinned_query_empty_does_not_retry_or_rank(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(x_source.requests, "get", request)
     monkeypatch.setattr(agents, "create_agent", Mock(side_effect=AssertionError("unexpected LLM call")))
     assert cli.main(["--data-dir", str(tmp_path), "recommend", "--source", "x",
-                     "--x-query", "drug discovery", "--trace"]) == 1
+                     "--topic", "drug discovery", "--trace"]) == 1
     request.assert_called_once()
-    assert "No verified papers from the pinned query" in capsys.readouterr().out
+    assert "No verified papers reached ranking" in capsys.readouterr().out

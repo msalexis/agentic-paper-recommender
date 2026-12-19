@@ -1,8 +1,6 @@
 # Multi-source paper recommender — two-agent prototype
 
-This is a **runnable, inspectable prototype** of Architecture B: a **Research Agent** followed by a **Writer Agent**, coordinated through a two-node LangGraph workflow. It searches arXiv by default and optionally bioRxiv and X, learns from manually recorded reactions, and writes a Markdown research digest.
-
-It is optimized for understanding multi-agent systems, **not** production-grade retrieval quality, statistical preference learning, or popularity ranking.
+This prototype uses a **Research Agent** and a **Writer Agent** in a two-node LangGraph workflow. It searches arXiv by default and optionally bioRxiv and X, uses feedback to personalize recommendations, and writes a Markdown research digest.
 
 ## Architecture
 
@@ -11,7 +9,8 @@ flowchart TD
     U[CLI topic and research profile] --> S[LangGraph state]
     M[(Local JSON memory)] --> S
     S --> R[Research Agent]
-    R <--> T[Paper search and inspect tools]
+    R <--> T[Enabled paper sources]
+    R -->|Scores and decisions| H
     R -->|Verified paper records and research notes| W[Writer Agent]
     W --> D[Markdown digest]
     D --> H[(Run history)]
@@ -19,11 +18,16 @@ flowchart TD
     F --> M
 ```
 
-**The multi-agent aspect is real:** the Research Agent is a LangChain `create_agent` with an LLM-driven tool loop and two source-independent tools. The Writer Agent is a separate `create_agent` with a distinct prompt and a structured output schema. LangGraph transfers typed state between them. A LangChain agent is itself a graph; the outer two-node graph expresses the inter-agent handoff.
+The Research Agent searches each enabled provider, evaluates the verified abstracts
+in batches and applies a common ranking rule in Python. The Writer Agent receives
+the selected papers in rank order, the research notes and the same profile. It writes
+the digest without searching. Python appends verified links in rank order.
 
-Pass `--trace` to see tool calls as they happen and the final selection status for each verified candidate. For more detailed model/tool-event tracing, you can optionally enable LangSmith tracing in your environment.
-
-The Research Agent decides which queries to search and which papers to inspect. Its output is validated against **actually retrieved paper records**, so invented paper IDs are dropped. The Writer Agent receives the verified records and the Research Agent's reasoning; it does not search the web itself. A deterministic appendix provides the verified paper URLs. The narrative text is LLM-generated, so read it critically.
+Pass `--trace` to see the active profile path, searches, returned IDs, scores and
+selection decisions. The trace includes the arXiv query with any UTC time filter.
+Each source gets credit for shared discoveries, so the per-source totals can add
+up to more than the number of recommendations. The model generates the evaluations
+and narrative, so review them against the original papers.
 
 ## Setup
 
@@ -64,14 +68,34 @@ paper-recs feedback 2601.01234 --rating down --reason "Too incremental"
 paper-recs recommend --topic "self-supervised representation learning" --count 4
 ```
 
-Replace the sample arXiv ID with a **real** recommended ID from your `history` output; feedback is rejected for unknown papers.
-
-Reports are saved under `data/reports/digest_<runid>.md`. Memory is stored in `data/profile.json`, `data/feedback.json`, and `data/runs.json`.
-
-You can specify a different memory directory, if desired:
+Use a paper from your profile's recommendation history. You can paste its full ID,
+the paper URL from **Verified paper links**, or a DOI. For example, a paper saved
+as `x:doi:10.1158/1078-0432.ccr-26-1889` can be rated using its DOI link.
 
 ```bash
-paper-recs --data-dir /tmp/papers-demo recommend --topic "rough path theory"
+paper-recs feedback "https://doi.org/10.1158/1078-0432.ccr-26-1889" --rating up --reason "Useful application"
+```
+
+Feedback checks local history without fetching the link. If several IDs share a
+URL, use the full ID printed by `history`.
+
+Reports use the local date and time, for example `data/reports/digest_2026-12-18_21-05-50.md`.
+If two reports finish in the same second, the second filename ends in `_2.md`.
+Memory is stored in `data/profile.json`, `data/feedback.json`, and `data/runs.json`.
+Use the same `--data-dir` for recommendations, history and feedback. Each digest
+run prints an example feedback command for the first recommendation.
+
+Git ignores the entire `data/` directory, including profiles, feedback, run
+history and reports. To start a separate profile, copy the placeholder
+[profile.example.json](profile.example.json) into a new directory and replace
+the sample text with your preferences.
+
+```bash
+mkdir -p data/demo
+cp -n profile.example.json data/demo/profile.json
+# Edit data/demo/profile.json before running recommendations.
+paper-recs --data-dir data/demo profile
+paper-recs --data-dir data/demo recommend
 ```
 
 Run the offline unit tests (no API key or network required):
@@ -87,12 +111,37 @@ paper-recs recommend --source biorxiv --topic "single cell data analysis"
 paper-recs recommend --source arxiv --source biorxiv --topic "neural decoding"
 ```
 
-Repeat `--source` to enable multiple providers. The agent is instructed to search each
+Repeat `--source` to enable multiple providers. The agent searches each
 provider and ranks the combined results under one `--count` limit. Copy the exact ID
 from history for feedback, including the `biorxiv:` prefix for bioRxiv DOIs.
 Existing arXiv runs and feedback remain readable.
 
-Each bioRxiv search requests the first page for yesterday and today from the
+### Search windows and result counts
+
+`--days N` is optional and applies to every selected discovery source. Use a positive
+whole number. With X enabled the maximum is 7. For longer periods select only academic
+sources. `--count` accepts 1–12 and caps recommendations across all sources, with
+a default of 4. It does not extend the search window or guarantee enough matches.
+
+| Source | Default | With `--days N` |
+| --- | --- | --- |
+| X | Last 7 days of posts | Posts from the last N × 24 hours. The linked paper can be older. |
+| arXiv | Newest submissions first, no cutoff | Original submissions from the last N × 24 hours, in UTC. |
+| bioRxiv | Yesterday and today | N calendar dates including today, using the local date. |
+
+```bash
+paper-recs recommend --source arxiv --topic "representation learning" --days 30 --count 10
+paper-recs recommend --source biorxiv --topic "genetics" --days 1
+```
+
+arXiv searches for a plain topic as a phrase across all fields. Uppercase `OR`
+separates alternatives. You can also use arXiv syntax such as `ti:"representation learning"`.
+The agent requests the newest `max(12, 2 × count)` matches, capped at 24. For example,
+`--count 10` retrieves up to 20 arXiv candidates. Older matches may fall outside
+that pool even when they are within the date window. X and bioRxiv each return up
+to 12 candidates.
+
+Each bioRxiv search requests the first page for the chosen dates from the
 [official bioRxiv API](https://api.biorxiv.org/). It matches all keywords against
 the title, abstract and category of each paper on that page. Use short queries
 because this covers only a small sample. Searches never reuse a previous response.
@@ -116,37 +165,31 @@ paper-recs recommend --source x --topic "representation learning" --count 4
 paper-recs recommend --source arxiv --source biorxiv --source x --topic "single cell genomics"
 ```
 
-The agent starts with the requested topic and a related term, for example
-`drug discovery OR target discovery`. The CLI prints the actual topic expression,
-post count and supported link count for each request. If a search returns zero posts,
-the adapter can use the remaining request to relax phrase matching and include
-joined spellings such as `drugdiscovery`. If posts contain only unsupported links,
-the retry searches across all link domains. Both attempts share the same
-two-request budget. Use `--trace` to compare verified and selected paper counts
-per source. A mixed digest may omit X results during ranking.
-
-To repeat a particular X query, pin its keyword expression. Keep `--topic` or the
-first profile topic as the ranking goal. Here is an example using a separate profile.
+When X is enabled, an explicit `--topic` supplies both the ranking topic and the X
+keyword expression. X receives one request before ranking, without model rewriting
+or automatic retries. Keyword normalization, link filters and repost exclusion still
+apply. Other sources use the same topic to guide their own queries.
 
 ```bash
-paper-recs --data-dir data/demo recommend --source x --count 5 \
-  --x-query 'drug discovery OR target discovery' --trace
+paper-recs --data-dir data/demo recommend --source x --count 10 \
+  --topic 'drug discovery OR target discovery' --days 3 --trace
 ```
 
-Pinned mode sends one X request before ranking. It skips model query generation
-and automatic retries for X. The usual keyword normalization, link filters and repost
-exclusion still apply. The live search window moves, so results can change.
+Omit `--topic` to let the researcher generate X queries from the first profile topic
+and the user's preferences. It can use up to two requests, including any automatic
+retry with broader terms or additional link domains. The live window moves, so
+results can change.
+
 The trace shows the outgoing search parameters, post links, supported IDs,
 verification outcomes and ranking decisions. No authorization headers or post bodies
 are logged. Treat the trace as private because it includes topics and post URLs.
 
 An ID like `x:arxiv:2612.20282` means discovery on X and verification on arXiv.
 The CLI and verified appendix link to the post. `--count` is an upper bound.
-A blocked tool call after the request limit does not send another X request.
 
 Each run allows up to two [recent searches](https://docs.x.com/x-api/posts/search/introduction)
 including failed requests, with up to 25 posts per search from the past seven days.
-The adapter excludes reposts, reads expanded links and attempts at most eight distinct
+The adapter excludes reposts, reads expanded links and attempts at most twelve distinct
 paper identifiers per search. Papers can be older than the posts that link to them.
 The first query targets preprint servers, DOI links, PubMed and journal sites including
 Nature, Cell, Science, PNAS, ACS, ScienceDirect, Springer and Wiley.
@@ -162,18 +205,52 @@ are skipped. The adapter never visits arbitrary post links or reuses old results
 When using the Python API, create one `XSource` instance per run for a fresh budget.
 
 If a paper appears in multiple posts in one search, the adapter keeps the post with
-the largest sum of likes, reposts, replies and quotes. The agent uses these signals
-to break ties. The verified appendix shows the post link, observation time and available
+the largest sum of likes, reposts, replies and quotes. The verified appendix shows the post link, observation time and available
 counts. These measure attention to that post, which may link to multiple papers.
-Missing metrics remain unknown. Direct discoveries retain their own IDs, so a paper
-can appear through multiple sources. For feedback, copy the ID printed by `history`,
-including the full prefix, for example `x:arxiv:2601.01234`.
+Missing metrics remain unknown. For feedback, use the paper URL or the full ID
+printed by `history`, for example `x:arxiv:2601.01234`.
 
-Post IDs, links, timestamps and public metrics are included in the agent inputs and
+Post IDs, links, timestamps and public metrics are passed to the writer and
 saved with selected papers in local history. Post text and credentials are excluded.
 Review the [X developer policy](https://docs.x.com/developer-terms/policy) before
 sharing reports or retaining X data. The prototype has no automated deletion sync.
 If the token is missing, X is skipped and any other enabled sources remain available.
+
+## How ranking works
+
+The researcher groups exact matches on provider and paper ID within a run.
+For example, `2612.26987` and `x:arxiv:2612.26987` get one evaluation. The X record
+keeps the post metadata and both IDs appear under `discovered_as`.
+
+The model sees the topic, profile, up to 15 recent feedback records and batches
+of up to eight titles and full abstracts. It receives no source labels or popularity
+metrics for the candidates. If a batch skips, repeats or invents an ID, the researcher
+retries it once and stops the run if coverage is still incomplete.
+
+Python combines four scores on a 1–10 scale. Papers need at least 5 for topic
+relevance to qualify.
+
+| Criterion | Weight |
+| --- | ---: |
+| Topic relevance | 40% |
+| Profile alignment | 35% |
+| Technical interest | 15% |
+| Novelty potential | 10% |
+
+Ties favor profile alignment, then topic relevance, then technical interest.
+When all remaining tied papers have X engagement data, more interactions win.
+Otherwise the provider and paper ID give a stable order. Model scores can vary
+across runs. All sources compete for the same slots.
+
+Each new entry in `runs.json` includes a profile snapshot, the requested window
+and count, `searches` with provider inputs and returned IDs, and `evaluations`
+with ranks, component scores, rationales and selection decisions. Keep this file
+private. To inspect the last run without making any API calls, use this example
+with `jq` and the appropriate data directory.
+
+```bash
+jq '.[-1].evaluations[] | {rank, title, discovered_as, score, decision, rationale}' data/runs.json
+```
 
 ## Adding a provider
 
@@ -181,8 +258,11 @@ Implement the `PaperSource` protocol in `sources.py` with a unique lowercase
 `name`, a `query_hint` describing the accepted syntax, and
 `search(query, limit=8)`. Return a list of `Paper` objects with `source=self.name`
 and a stable source-local `paper_id`. Normalize versions in the adapter.
+The default query is the topic. Set `generate_query = True` to have the model
+use `query_hint` to generate keywords. Set `max_candidates` to override the
+default retrieval cap of 12.
 Pass the instance directly to `ResearchAgent(model, [ArxivSource(), my_source])`.
-For CLI support, add the provider class to `SOURCE_TYPES` in `cli.py`.
+For CLI support, register the provider in `SOURCE_TYPES` in `cli.py` and accept the optional `days` constructor argument.
 
 ## File layout
 
@@ -190,7 +270,8 @@ For CLI support, add the provider class to `SOURCE_TYPES` in `cli.py`.
 src/paper_recommender/
   cli.py            CLI and run history / feedback entry points
   workflow.py       LangGraph: research_agent -> writer_agent
-  agents.py         Agent prompts, tool definitions, structured results
+  agents.py         Source searches, agent prompts and structured results
+  ranking.py        Batch validation, scoring and selection
   arxiv_source.py   arXiv adapter
   biorxiv_source.py Official bioRxiv API adapter
   x_source.py       X recent search and academic link verification
@@ -204,18 +285,18 @@ tests/               All-offline unit tests
 
 ## What to change to explore agents
 
-1. **Prompt experimentation:** edit `ResearchAgent` and `WriterAgent` system prompts in `agents.py`. Compare which queries are searched and how recommendations change.
-2. **Tool autonomy:** edit `search_papers` or `inspect_paper` (defined inside `ResearchAgent.run`). The model decides which tools to call and with which parameters.
-3. **Agent handoff:** inspect `workflow.py`: the research node returns a typed list of recommendations consumed by the writer node.
-4. **Feedback adaptation:** run once, record reasons for likes/dislikes, then run again and compare results. The preference profile remains editable independently of feedback.
-5. **Swap implementations:** inject fake researcher/writer objects (as the unit tests do) or change the LLM using `.env`.
+1. Edit the prompts in `agents.py` to experiment with query generation and scoring.
+2. Adjust the weights or eligibility threshold in `ranking.py` and compare traces.
+3. Inspect `workflow.py` for the typed handoff between the researcher and writer.
+4. Record feedback, rerun and compare results. The profile remains independently editable.
+5. Inject fake agents as the tests do or change the model in `.env`.
 
 ## Scope and caveats
 
 - **Abstract-level reading only.** There is no PDF parsing or evaluation of full proofs/results; technical judgments need verification against the actual paper.
 - **Feedback learning is in-context personalization.** The agent sees recent ratings and reasons plus a profile file. There is no trained ranker, embeddings, or automated rewriting of the profile yet.
 - **No production deduplication across runs.** The same paper can recur, and the research agent does not currently see the full run history (only recent ratings). This is intentionally kept simple.
-- **Costs and rate limits.** Each recommendation requires LLM calls and one or more provider searches. `arxiv.py` implements polite API delays; model usage is billed by your provider.
+- **Costs and rate limits.** Expect one model call per evaluation batch, one per generated query and one for the digest. Retries add calls. Larger candidate pools cost more.
 - **Prompt injection risk.** Paper metadata and abstracts are external/untrusted content. Treat model-authored summaries as suggestions, not verified literature reviews. The code restricts selected IDs to fetched records, but it is not a full untrusted-text defense.
 - **Local, single-user prototype.** JSON files are not safe for concurrent writers; do not run multiple instances writing the same memory directory simultaneously.
 

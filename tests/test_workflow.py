@@ -1,4 +1,4 @@
-from paper_recommender.models import Paper, Recommendation
+from paper_recommender.models import Paper, Recommendation, ResearchResult
 from paper_recommender.workflow import build_workflow
 
 
@@ -7,19 +7,19 @@ class FakeResearcher:
         assert topic == "geometry"
         assert profile.topics == ["geometry"]
         assert max_papers == 3
-        return "Geometric research findings", [Recommendation(
+        return ResearchResult(evaluations=[], searches=[], recommendations=[Recommendation(
             paper=Paper(
                 arxiv_id="2602.01234", title="A Geometry Paper",
                 authors=["B. Mathematician"], abstract="We prove a result.",
                 published="2026-02-01", url="https://arxiv.org/abs/2602.01234",
             ),
             why_recommended="Fits", technical_interest="Proof method",
-        )]
+        )])
 
 
 class FakeWriter:
-    def run(self, topic, overview, recommendations):
-        assert overview == "Geometric research findings"
+    def run(self, topic, profile, recommendations):
+        assert profile.topics == ["geometry"]
         assert recommendations[0].paper.arxiv_id == "2602.01234"
         return "# Digest\nA geometry paper."
 

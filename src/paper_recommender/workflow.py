@@ -43,7 +43,7 @@ def build_workflow(researcher: Researcher, writer: Writer):
         )
         return {
             "research_overview": overview,
-            "recommendations": [paper.model_dump() for paper in selected],
+            "recommendations": [paper.model_dump(mode="json") for paper in selected],
         }
 
     def writer_node(state: PipelineState) -> dict[str, str]:

@@ -44,7 +44,7 @@ class LocalStore:
     def save_run(self, run: StoredRun) -> None:
         items = self.runs()
         items.append(run)
-        self._write(self.runs_path, [item.model_dump() for item in items])
+        self._write(self.runs_path, [item.model_dump(mode="json") for item in items])
 
     def add_feedback(self, paper_id: str, rating: str, reason: str = "") -> RatedPaper:
         pid = paper_id.strip()

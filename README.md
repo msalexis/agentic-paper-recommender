@@ -1,6 +1,6 @@
 # Multi-source paper recommender — two-agent prototype
 
-This is a **runnable, inspectable prototype** of Architecture B: a **Research Agent** followed by a **Writer Agent**, coordinated through a two-node LangGraph workflow. It searches arXiv by default and optionally bioRxiv, learns from manually recorded reactions, and writes a Markdown research digest.
+This is a **runnable, inspectable prototype** of Architecture B: a **Research Agent** followed by a **Writer Agent**, coordinated through a two-node LangGraph workflow. It searches arXiv by default and optionally bioRxiv and X, learns from manually recorded reactions, and writes a Markdown research digest.
 
 It is optimized for understanding multi-agent systems, **not** production-grade retrieval quality, statistical preference learning, or popularity ranking.
 
@@ -21,7 +21,7 @@ flowchart TD
 
 **The multi-agent aspect is real:** the Research Agent is a LangChain `create_agent` with an LLM-driven tool loop and two source-independent tools. The Writer Agent is a separate `create_agent` with a distinct prompt and a structured output schema. LangGraph transfers typed state between them. A LangChain agent is itself a graph; the outer two-node graph expresses the inter-agent handoff.
 
-Pass `--trace` to see the Research Agent's selected tool names and arguments after the agent finishes. For more detailed model/tool-event tracing, you can optionally enable LangSmith tracing in your environment.
+Pass `--trace` to see tool calls as they happen and the final selection status for each verified candidate. For more detailed model/tool-event tracing, you can optionally enable LangSmith tracing in your environment.
 
 The Research Agent decides which queries to search and which papers to inspect. Its output is validated against **actually retrieved paper records**, so invented paper IDs are dropped. The Writer Agent receives the verified records and the Research Agent's reasoning; it does not search the web itself. A deterministic appendix provides the verified paper URLs. The narrative text is LLM-generated, so read it critically.
 
@@ -104,6 +104,77 @@ To check the provider without an OpenAI key, run this in your activated environm
 python -c 'from paper_recommender.biorxiv_source import BioRxivSource; print([p.url for p in BioRxivSource().search("cell")])'
 ```
 
+### Discovering papers on X
+
+Set `X_BEARER_TOKEN` in your local `.env` using an app bearer token from the
+[X Developer Console](https://developer.x.com/). Keep `OPENAI_API_KEY` configured
+for the agents. Check [X API pricing](https://docs.x.com/x-api/getting-started/pricing)
+and your account's usage limits before enabling X.
+
+```bash
+paper-recs recommend --source x --topic "representation learning" --count 4
+paper-recs recommend --source arxiv --source biorxiv --source x --topic "single cell genomics"
+```
+
+The agent starts with the requested topic and a related term, for example
+`drug discovery OR target discovery`. The CLI prints the actual topic expression,
+post count and supported link count for each request. If a search returns zero posts,
+the adapter can use the remaining request to relax phrase matching and include
+joined spellings such as `drugdiscovery`. If posts contain only unsupported links,
+the retry searches across all link domains. Both attempts share the same
+two-request budget. Use `--trace` to compare verified and selected paper counts
+per source. A mixed digest may omit X results during ranking.
+
+To repeat a particular X query, pin its keyword expression. Keep `--topic` or the
+first profile topic as the ranking goal. Here is an example using a separate profile.
+
+```bash
+paper-recs --data-dir data/demo recommend --source x --count 5 \
+  --x-query 'drug discovery OR target discovery' --trace
+```
+
+Pinned mode sends one X request before ranking. It skips model query generation
+and automatic retries for X. The usual keyword normalization, link filters and repost
+exclusion still apply. The live search window moves, so results can change.
+The trace shows the outgoing search parameters, post links, supported IDs,
+verification outcomes and ranking decisions. No authorization headers or post bodies
+are logged. Treat the trace as private because it includes topics and post URLs.
+
+An ID like `x:arxiv:2612.20282` means discovery on X and verification on arXiv.
+The CLI and verified appendix link to the post. `--count` is an upper bound.
+A blocked tool call after the request limit does not send another X request.
+
+Each run allows up to two [recent searches](https://docs.x.com/x-api/posts/search/introduction)
+including failed requests, with up to 25 posts per search from the past seven days.
+The adapter excludes reposts, reads expanded links and attempts at most eight distinct
+paper identifiers per search. Papers can be older than the posts that link to them.
+The first query targets preprint servers, DOI links, PubMed and journal sites including
+Nature, Cell, Science, PNAS, ACS, ScienceDirect, Springer and Wiley.
+
+For journal articles, the adapter extracts DOIs, PubMed IDs or Cell/ScienceDirect
+publisher identifiers. It verifies journal metadata through
+[Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)
+and uses [PubMed](https://www.ncbi.nlm.nih.gov/books/NBK25501/) for PubMed IDs and
+missing abstracts. An ID like `x:doi:10.1016/j.cell.2022.11.001` identifies an article
+discovered on X. Direct arXiv and bioRxiv lookups still use their respective APIs.
+Unsupported URLs, ambiguous records and articles lacking a verifiable abstract
+are skipped. The adapter never visits arbitrary post links or reuses old results.
+When using the Python API, create one `XSource` instance per run for a fresh budget.
+
+If a paper appears in multiple posts in one search, the adapter keeps the post with
+the largest sum of likes, reposts, replies and quotes. The agent uses these signals
+to break ties. The verified appendix shows the post link, observation time and available
+counts. These measure attention to that post, which may link to multiple papers.
+Missing metrics remain unknown. Direct discoveries retain their own IDs, so a paper
+can appear through multiple sources. For feedback, copy the ID printed by `history`,
+including the full prefix, for example `x:arxiv:2601.01234`.
+
+Post IDs, links, timestamps and public metrics are included in the agent inputs and
+saved with selected papers in local history. Post text and credentials are excluded.
+Review the [X developer policy](https://docs.x.com/developer-terms/policy) before
+sharing reports or retaining X data. The prototype has no automated deletion sync.
+If the token is missing, X is skipped and any other enabled sources remain available.
+
 ## Adding a provider
 
 Implement the `PaperSource` protocol in `sources.py` with a unique lowercase
@@ -122,6 +193,8 @@ src/paper_recommender/
   agents.py         Agent prompts, tool definitions, structured results
   arxiv_source.py   arXiv adapter
   biorxiv_source.py Official bioRxiv API adapter
+  x_source.py       X recent search and academic link verification
+  journals.py       DOI, Cell/ScienceDirect and PubMed lookups
   sources.py        PaperSource protocol
   models.py         Pydantic types used between stages
   store.py          JSON profile, run history and feedback
@@ -139,7 +212,6 @@ tests/               All-offline unit tests
 
 ## Scope and caveats
 
-- **No popularity signal.** The arXiv API gives paper metadata, not social engagement. Recent submissions and personal relevance are the available discovery proxies, not a measurement of popularity.
 - **Abstract-level reading only.** There is no PDF parsing or evaluation of full proofs/results; technical judgments need verification against the actual paper.
 - **Feedback learning is in-context personalization.** The agent sees recent ratings and reasons plus a profile file. There is no trained ranker, embeddings, or automated rewriting of the profile yet.
 - **No production deduplication across runs.** The same paper can recur, and the research agent does not currently see the full run history (only recent ratings). This is intentionally kept simple.
@@ -149,4 +221,4 @@ tests/               All-offline unit tests
 
 ## Next steps after the prototype
 
-Add a paper `Source` protocol and adapters for social feeds, explicit discovery evidence records, a lightweight SQLite schema and separate popularity/relevance reasoning. More advanced personalization can then use embedding retrieval or a learned ranker. None of that is required to study the initial two-agent workflow.
+Possible extensions include more paper providers, SQLite storage for concurrent use and a learned ranker for personalization.

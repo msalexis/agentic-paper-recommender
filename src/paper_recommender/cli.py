@@ -14,9 +14,10 @@ from .arxiv_source import ArxivSource
 from .biorxiv_source import BioRxivSource
 from .models import Recommendation, StoredRun
 from .store import LocalStore
+from .x_source import XSource
 
 
-SOURCE_TYPES = {provider.name: provider for provider in (ArxivSource, BioRxivSource)}
+SOURCE_TYPES = {provider.name: provider for provider in (ArxivSource, BioRxivSource, XSource)}
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -30,7 +31,8 @@ def make_parser() -> argparse.ArgumentParser:
     )
     recommend.add_argument("--topic", default=None, help="Topic to investigate (defaults to first profile topic)")
     recommend.add_argument("--count", type=int, default=4, help="Maximum papers to recommend (1-8)")
-    recommend.add_argument("--trace", action="store_true", help="Show the Research Agent's tool calls")
+    recommend.add_argument("--trace", action="store_true", help="Show tool calls, X requests and verification")
+    recommend.add_argument("--x-query", help="Pin one X keyword expression for --source x (no automatic retry)")
     feedback = cmds.add_parser("feedback", help="Rate a paper in prior recommendations")
     feedback.add_argument("paper_id", help="Example: 2501.01234")
     feedback.add_argument("--rating", choices=["up", "down"], required=True)
@@ -70,14 +72,36 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Saved {record.rating} rating for {record.key}: {record.title}")
         return 0
 
-    # Import and initialize external dependencies only for actual recommendation runs.
+    fixed_queries = {}
+    if args.x_query is not None:
+        if "x" not in (args.source or []) or not args.x_query.strip():
+            print("--x-query requires --source x and a nonempty expression")
+            return 2
+        fixed_queries["x"] = args.x_query
+
+    sources = []
+    for name in dict.fromkeys(args.source or ["arxiv"]):
+        try:
+            provider = SOURCE_TYPES[name]()
+            if isinstance(provider, XSource):
+                provider.trace = args.trace
+                if args.x_query:
+                    provider.max_queries = 1
+            sources.append(provider)
+        except ValueError as exc:
+            print(f"Skipping {name}: {exc}")
+            if name in fixed_queries:
+                return 2
+    if not sources:
+        return 2
+
     if not os.environ.get("OPENAI_API_KEY") or os.environ["OPENAI_API_KEY"] == "your_api_key_here":
         print("Set OPENAI_API_KEY in .env (copy .env.example), then rerun.")
         return 2
 
     from langchain_openai import ChatOpenAI
 
-    from .agents import ResearchAgent, WriterAgent
+    from .agents import NoRecommendationsError, ResearchAgent, WriterAgent
     from .workflow import build_workflow
 
     if not 1 <= args.count <= 8:
@@ -92,19 +116,22 @@ def main(argv: list[str] | None = None) -> int:
 
     model_name = os.environ.get("MODEL_NAME", "gpt-4.1-mini")
     model = ChatOpenAI(model=model_name, timeout=90, max_retries=2)
-    sources = [SOURCE_TYPES[name]() for name in dict.fromkeys(args.source or ["arxiv"])]
     graph = build_workflow(
-        ResearchAgent(model, sources, trace=args.trace),
+        ResearchAgent(model, sources, trace=args.trace, fixed_queries=fixed_queries),
         WriterAgent(model),
     )
 
     print(f"Running Research Agent -> Writer Agent for: {topic}", flush=True)
-    state = graph.invoke({
-        "topic": topic,
-        "max_papers": args.count,
-        "profile": profile.model_dump(),
-        "feedback": [x.model_dump() for x in store.feedback()],
-    })
+    try:
+        state = graph.invoke({
+            "topic": topic,
+            "max_papers": args.count,
+            "profile": profile.model_dump(),
+            "feedback": [x.model_dump() for x in store.feedback()],
+        })
+    except NoRecommendationsError as exc:
+        print(exc)
+        return 1
     timestamp = datetime.now().astimezone().isoformat()
     run_id = uuid4().hex[:12]
     report_dir = store.data_dir / "reports"
@@ -123,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     print("\nRecommended papers:")
     for rec in recommendations:
         print(f"  {rec.paper.key} | {rec.paper.title}")
+        if rec.paper.social:
+            print(f"    Discovered on X: {rec.paper.social.post_url}")
     print("\nUse: paper-recs feedback PAPER_ID --rating up --reason 'why' ")
     return 0
 

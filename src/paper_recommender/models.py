@@ -23,6 +23,24 @@ class PaperIdentity(BaseModel):
         return self.paper_id if self.source == "arxiv" else None
 
 
+class SocialMetadata(BaseModel):
+    """Engagement on one observed post, measured at retrieval time."""
+    platform: Literal["x"] = "x"
+    post_id: str = Field(pattern=r"^[0-9]+$")
+    post_url: str
+    posted_at: datetime
+    retrieved_at: datetime
+    likes: int | None = Field(default=None, ge=0)
+    reposts: int | None = Field(default=None, ge=0)
+    replies: int | None = Field(default=None, ge=0)
+    quotes: int | None = Field(default=None, ge=0)
+    impressions: int | None = Field(default=None, ge=0)
+
+    @property
+    def interactions(self) -> int:
+        return sum(value or 0 for value in (self.likes, self.reposts, self.replies, self.quotes))
+
+
 class Paper(PaperIdentity):
     title: str
     authors: list[str]
@@ -30,6 +48,8 @@ class Paper(PaperIdentity):
     published: str
     url: str
     categories: list[str] = Field(default_factory=list)
+    journal: str | None = None
+    social: SocialMetadata | None = None
 
 
 class Choice(BaseModel):

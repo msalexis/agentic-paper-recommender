@@ -50,16 +50,27 @@ class ArxivSource:
             sort_by=arxiv.SortCriterion.SubmittedDate,
             sort_order=arxiv.SortOrder.Descending,
         )
-        papers: list[Paper] = []
-        for result in self.client.results(search):
-            pid = canonical_id(result.entry_id)
-            papers.append(Paper(
-                source=self.name, paper_id=pid,
-                title=" ".join(result.title.split()),
-                authors=[str(author) for author in result.authors],
-                abstract=" ".join(result.summary.split()),
-                published=result.published.date().isoformat(),
-                url=f"https://arxiv.org/abs/{pid}",
-                categories=list(result.categories),
-            ))
-        return papers
+        return [self._paper(result) for result in self.client.results(search)]
+
+    def get_by_id(self, paper_id: str) -> Paper | None:
+        pid = canonical_id(paper_id)
+        search = arxiv.Search(id_list=[pid], max_results=1)
+        try:
+            result = next(iter(self.client.results(search)), None)
+        except arxiv.ArxivError as exc:
+            raise OSError(f"arXiv lookup failed for {pid}") from exc
+        if result is None or canonical_id(result.entry_id) != pid:
+            return None
+        return self._paper(result)
+
+    def _paper(self, result: arxiv.Result) -> Paper:
+        pid = canonical_id(result.entry_id)
+        return Paper(
+            source=self.name, paper_id=pid,
+            title=" ".join(result.title.split()),
+            authors=[str(author) for author in result.authors],
+            abstract=" ".join(result.summary.split()),
+            published=result.published.date().isoformat(),
+            url=f"https://arxiv.org/abs/{pid}",
+            categories=list(result.categories),
+        )

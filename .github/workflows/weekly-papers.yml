@@ -3,7 +3,7 @@ name: Weekly papers
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 8 * * 1'
+    - cron: '17 9 * * 6'
       timezone: 'America/New_York'
 
 permissions:

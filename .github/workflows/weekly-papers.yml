@@ -1,0 +1,119 @@
+name: Weekly papers
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 8 * * 1'
+      timezone: 'America/New_York'
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check email configuration before spending API credits
+        env:
+          MAIL_CONFIGURED: ${{ secrets.GMAIL_ADDRESS != '' && secrets.GMAIL_APP_PASSWORD != '' }}
+        run: |
+          if [[ "$MAIL_CONFIGURED" != true ]]; then
+            echo "::error::Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD in Actions secrets."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install .
+
+      - name: Prepare private profile
+        env:
+          PROFILE_JSON: ${{ secrets.PROFILE_JSON }}
+          FEEDBACK_JSON: ${{ secrets.FEEDBACK_JSON }}
+        run: |
+          python - <<'PY'
+          import os
+          import tempfile
+          from pathlib import Path
+          from pydantic import TypeAdapter, ValidationError
+          from paper_recommender.models import Profile, RatedPaper
+
+          folder = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          try:
+              profile = Profile.model_validate_json(os.environ["PROFILE_JSON"])
+              if not profile.model_fields_set:
+                  raise ValueError
+          except ValueError:
+              raise SystemExit("Check PROFILE_JSON against profile.example.json.") from None
+          (folder / "profile.json").write_text(profile.model_dump_json(), encoding="utf-8")
+          if feedback := os.getenv("FEEDBACK_JSON"):
+              try:
+                  TypeAdapter(list[RatedPaper]).validate_json(feedback)
+              except ValidationError:
+                  raise SystemExit("Check FEEDBACK_JSON.") from None
+              (folder / "feedback.json").write_text(feedback, encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"DIGEST_DIR={folder}", file=env)
+          PY
+
+      - name: Generate the digest
+        shell: bash
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          TOPIC: ${{ secrets.PAPER_TOPIC }}
+        run: |
+          : "${OPENAI_API_KEY:?Set OPENAI_API_KEY}"
+          : "${TOPIC:?Set PAPER_TOPIC}"
+          sources=(--source arxiv)
+          if [[ -n "$X_BEARER_TOKEN" ]]; then
+            sources+=(--source x)
+          fi
+          # Keep queries, profile details and paper titles out of public logs.
+          if ! paper-recs --data-dir "$DIGEST_DIR" recommend "${sources[@]}" \
+              --topic "$TOPIC" --days 7 --count 5 >/dev/null 2>&1; then
+            echo "::error::No digest generated. Check API access, topic and available results."
+            exit 1
+          fi
+
+      - name: Email this run's digest
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: |
+          python -I -S - <<'PY'
+          import os
+          import smtplib
+          import ssl
+          from datetime import datetime
+          from email.message import EmailMessage
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          sender = os.environ["GMAIL_ADDRESS"].strip()
+          password = os.environ["GMAIL_APP_PASSWORD"].replace(" ", "")
+          if not sender or not password:
+              raise SystemExit("Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD.")
+          report, = (Path(os.environ["DIGEST_DIR"]) / "reports").glob("digest_*.md")
+          message = EmailMessage()
+          message["From"] = sender
+          message["To"] = os.environ.get("EMAIL_TO", "").strip() or sender
+          today = datetime.now(ZoneInfo("America/New_York")).date()
+          message["Subject"] = f"Weekly research digest | {today}"
+          message.set_content(report.read_text(encoding="utf-8"))
+          try:
+              with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
+                                    context=ssl.create_default_context()) as smtp:
+                  smtp.login(sender, password)
+                  smtp.send_message(message)
+          except smtplib.SMTPAuthenticationError:
+              raise SystemExit("Gmail sign-in failed. Check the address and app password.") from None
+          except OSError:
+              raise SystemExit("Email failed. Check Gmail app password, account access and recipient.") from None
+          PY

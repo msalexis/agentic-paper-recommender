@@ -104,6 +104,45 @@ Run the offline unit tests (no API key or network required):
 pytest -q
 ```
 
+## Weekly email with GitHub Actions
+
+[Weekly papers](.github/workflows/weekly-papers.yml) runs Mondays at 8:17 a.m.
+New York time. Each run emails up to five papers from the last seven days of
+arXiv submissions and, optionally, X posts. A post can link to an older paper.
+
+1. Enable two-step verification on the sending Gmail account and create a
+   [Google app password](https://myaccount.google.com/apppasswords) for this workflow.
+   Some managed accounts [restrict app passwords](https://support.google.com/accounts/answer/185833).
+2. In your repository, open **Settings → Secrets and variables → Actions**.
+   Choose **New repository secret** for each entry below. Paste just the value
+   for each key. Keep `.env` and `data/` local.
+
+| Repository secret | Value |
+| --- | --- |
+| `GMAIL_ADDRESS` | Sending Gmail address. This also receives the digest by default. |
+| `GMAIL_APP_PASSWORD` | App password created in step 1. Keep your regular password private. |
+| `OPENAI_API_KEY` | OpenAI key with access to the CLI's default model. |
+| `PAPER_TOPIC` | Search topic, for example `representation learning`. |
+| `PROFILE_JSON` | Entire edited profile JSON, using [profile.example.json](profile.example.json) as a guide. |
+| `X_BEARER_TOKEN` | Optional. Adding this enables X and its API charges. |
+| `FEEDBACK_JSON` | Optional. Contents of the same profile's `feedback.json` array. |
+| `EMAIL_TO` | Optional. A different recipient address. |
+
+3. Open **Actions → Weekly papers → Run workflow**, choose the default branch
+   and click **Run workflow**. This sends a real email and uses API credits.
+   Check the run status and your inbox. The Monday schedule runs automatically
+   from the default branch. To pause it, use **… → Disable workflow**.
+
+The email contains the Markdown digest as plain text. Each run uses a fresh
+temporary directory. Update the secrets when you change your local profile or
+feedback. GitHub runs do not sync history with your computer. The model receives
+the profile and recent feedback, and enabled search providers receive the query.
+Only give trusted contributors permission to edit workflows.
+
+If no papers qualify or generation fails, the run fails before sending email.
+To investigate, try the same topic locally with `--days 7 --count 5 --trace`.
+The workflow suppresses CLI output to keep private research details out of logs.
+
 ## Choosing sources
 
 ```bash
